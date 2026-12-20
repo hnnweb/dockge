@@ -11,7 +11,7 @@ permissions:
   contents: read
 
 env:
-  IMAGE_NAME: docker.io/moailaozi/dockge
+  IMAGE_NAME: docker.io/hnn1/dockge
 
 jobs:
   quality:
@@ -121,7 +121,7 @@ jobs:
             ${{ env.IMAGE_NAME }}:${{ steps.version.outputs.major }}
             ${{ env.IMAGE_NAME }}:latest
           labels: |
-            org.opencontainers.image.title=Dockge Lorwell Fork
+            org.opencontainers.image.title=Dockge hnn Fork
             org.opencontainers.image.description=A compose.yaml stack manager with container-level details, logs, and terminals
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
