@@ -20,6 +20,20 @@ import { InteractiveTerminal, Terminal } from "./terminal";
 import childProcessAsync from "promisify-child-process";
 import { Settings } from "./settings";
 
+/**
+ * One compose project from `docker compose ls --format json`
+ */
+interface ComposeLsEntry {
+    Name: string;
+    Status: string;
+    ConfigFiles: string;
+}
+
+/**
+ * How long `docker compose ls` may run against a daemon chosen by docker arguments, in milliseconds
+ */
+const COMPOSE_LS_TIMEOUT = 10_000;
+
 export class Stack {
 
     name: string;
@@ -243,7 +257,7 @@ export class Stack {
     }
 
     async updateStatus() {
-        let statusList = await Stack.getStatusList();
+        let statusList = await Stack.getStatusList(this.dockerArgs);
         let status = statusList.get(this.name);
 
         if (status) {
@@ -311,53 +325,96 @@ export class Stack {
             this.managedStackList = new Map(stackList);
         }
 
+        // Group the stacks by their docker arguments, so `docker compose ls` runs once per daemon.
+        // The group without arguments always runs: it also finds the stacks that Dockge does not manage.
+        const groups = new Map<string, { dockerArgs : string[], stacks : Map<string, Stack> }>();
+        groups.set("[]", {
+            dockerArgs: [],
+            stacks: new Map(),
+        });
+        for (const stack of stackList.values()) {
+            const dockerArgs = stack.dockerArgs;
+            const key = JSON.stringify(dockerArgs);
+            let group = groups.get(key);
+            if (!group) {
+                group = {
+                    dockerArgs,
+                    stacks: new Map(),
+                };
+                groups.set(key, group);
+            }
+            group.stacks.set(stack.name, stack);
+        }
+
         // Get status from docker compose ls
-        let res = await childProcessAsync.spawn("docker", [ "compose", "ls", "--all", "--format", "json" ], {
+        await Promise.all([ ...groups.values() ].map(async ({ dockerArgs, stacks }) => {
+            const isDefaultDaemon = dockerArgs.length === 0;
+            let composeList : ComposeLsEntry[];
+
+            try {
+                composeList = await Stack.composeLs(dockerArgs);
+            } catch (e) {
+                if (isDefaultDaemon) {
+                    throw e;
+                }
+                // Another daemon failing must not break the whole list
+                log.warn("getStackList", `docker ${dockerArgs.join(" ")} compose ls failed: ${e instanceof Error ? e.message : String(e)}`);
+                for (const stack of stacks.values()) {
+                    stack._status = UNKNOWN;
+                }
+                return;
+            }
+
+            for (const composeStack of composeList) {
+                let stack = stacks.get(composeStack.Name);
+
+                // This stack probably is not managed by Dockge, but we still want to show it
+                if (!stack) {
+                    // Only the default daemon adds unmanaged stacks.
+                    // A name that is already listed belongs to a stack with other docker arguments, so leave it alone.
+                    // Skip the dockge stack if it is not managed by Dockge
+                    if (!isDefaultDaemon || stackList.has(composeStack.Name) || composeStack.Name === "dockge") {
+                        continue;
+                    }
+                    stack = new Stack(server, composeStack.Name);
+                    stackList.set(composeStack.Name, stack);
+                }
+
+                stack._status = this.statusConvert(composeStack.Status);
+                stack._configFilePath = composeStack.ConfigFiles;
+            }
+        }));
+
+        return stackList;
+    }
+
+    /**
+     * Run `docker compose ls --all` against the daemon that the docker arguments select.
+     * Calls with docker arguments time out, so an unreachable remote daemon cannot hold up the stack list.
+     * @param dockerArgs Global docker arguments, e.g. [ "--context", "remote" ]
+     * @returns One entry per compose project
+     */
+    static async composeLs(dockerArgs : string[] = []) : Promise<ComposeLsEntry[]> {
+        let res = await childProcessAsync.spawn("docker", [ ...dockerArgs, "compose", "ls", "--all", "--format", "json" ], {
             encoding: "utf-8",
+            timeout: dockerArgs.length > 0 ? COMPOSE_LS_TIMEOUT : undefined,
         });
 
         if (!res.stdout) {
-            return stackList;
+            return [];
         }
 
-        let composeList = JSON.parse(res.stdout.toString());
-
-        for (let composeStack of composeList) {
-            let stack = stackList.get(composeStack.Name);
-
-            // This stack probably is not managed by Dockge, but we still want to show it
-            if (!stack) {
-                // Skip the dockge stack if it is not managed by Dockge
-                if (composeStack.Name === "dockge") {
-                    continue;
-                }
-                stack = new Stack(server, composeStack.Name);
-                stackList.set(composeStack.Name, stack);
-            }
-
-            stack._status = this.statusConvert(composeStack.Status);
-            stack._configFilePath = composeStack.ConfigFiles;
-        }
-
-        return stackList;
+        return JSON.parse(res.stdout.toString());
     }
 
     /**
      * Get the status list, it will be used to update the status of the stacks
      * Not all status will be returned, only the stack that is deployed or created to `docker compose` will be returned
      */
-    static async getStatusList() : Promise<Map<string, number>> {
+    static async getStatusList(dockerArgs : string[] = []) : Promise<Map<string, number>> {
         let statusList = new Map<string, number>();
 
-        let res = await childProcessAsync.spawn("docker", [ "compose", "ls", "--all", "--format", "json" ], {
-            encoding: "utf-8",
-        });
-
-        if (!res.stdout) {
-            return statusList;
-        }
-
-        let composeList = JSON.parse(res.stdout.toString());
+        let composeList = await Stack.composeLs(dockerArgs);
 
         for (let composeStack of composeList) {
             statusList.set(composeStack.Name, this.statusConvert(composeStack.Status));
