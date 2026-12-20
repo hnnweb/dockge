@@ -168,6 +168,16 @@
                                 </label>
                                 <ArrayInput name="urls" :display-name="$t('url')" placeholder="https://" object-type="x-dockge" />
                             </div>
+
+                            <!-- Docker Arguments -->
+                            <div class="mb-4">
+                                <label class="form-label">
+                                    {{ $t("dockerArguments") }}
+                                </label>
+                                <ArrayInput name="dockerArgs" :display-name="$t('dockerArgument')" placeholder="--context remote" object-type="x-dockge" />
+                                <div class="form-text">{{ $t("dockerArgumentsDescription") }}</div>
+                            </div>
+
                         </div>
                     </div>
                 </div>

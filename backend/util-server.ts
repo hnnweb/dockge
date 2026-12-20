@@ -107,3 +107,44 @@ export function fileExists(file : string) {
         .then(() => true)
         .catch(() => false);
 }
+
+/**
+ * Split a string into command line arguments.
+ * Whitespace separates arguments, and single or double quotes group words that contain spaces.
+ * Nothing else is interpreted: the result is passed to the process directly, never through a shell.
+ * @param input e.g. `--context remote --config "/my dir"`
+ * @returns e.g. `[ "--context", "remote", "--config", "/my dir" ]`
+ */
+export function splitArgs(input : string) : string[] {
+    const args : string[] = [];
+    let current = "";
+    let inArg = false;
+    let quote : string | null = null;
+
+    for (const char of input) {
+        if (quote) {
+            if (char === quote) {
+                quote = null;
+            } else {
+                current += char;
+            }
+        } else if (char === "\"" || char === "'") {
+            quote = char;
+            inArg = true;
+        } else if (/\s/.test(char)) {
+            if (inArg) {
+                args.push(current);
+                current = "";
+                inArg = false;
+            }
+        } else {
+            current += char;
+            inArg = true;
+        }
+    }
+
+    if (inArg) {
+        args.push(current);
+    }
+    return args;
+}

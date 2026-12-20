@@ -2,7 +2,7 @@ import { DockgeServer } from "./dockge-server";
 import fs, { promises as fsAsync } from "fs";
 import { log } from "./log";
 import yaml from "yaml";
-import { DockgeSocket, fileExists, ValidationError } from "./util-server";
+import { DockgeSocket, fileExists, splitArgs, ValidationError } from "./util-server";
 import path from "path";
 import {
     acceptedComposeFileNames,
@@ -418,15 +418,47 @@ export class Stack {
         return stack;
     }
 
+    /**
+     * Global docker CLI arguments for this stack, read from `x-dockge.dockerArgs` in the compose file.
+     * They go between `docker` and the subcommand, e.g. `docker --context remote compose up`.
+     * Each list entry may hold several arguments ("--context remote"); quotes group words with spaces.
+     */
+    get dockerArgs() : string[] {
+        let list : unknown;
+        try {
+            list = yaml.parse(this.composeYAML)?.["x-dockge"]?.dockerArgs;
+        } catch (e) {
+            return [];
+        }
+
+        if (!Array.isArray(list)) {
+            return [];
+        }
+
+        return list
+            .filter((item) : item is string | number => typeof item === "string" || typeof item === "number")
+            .flatMap((item) => splitArgs(String(item)));
+    }
+
+    /**
+     * Build the argument list for a `docker` command with this stack's docker arguments in front.
+     * @param command The docker subcommand, e.g. "compose"
+     * @param extraOptions Arguments after the subcommand
+     */
+    getDockerOptions(command : string, ...extraOptions : string[]) : string[] {
+        return [ ...this.dockerArgs, command, ...extraOptions ];
+    }
+
     getComposeOptions(command : string, ...extraOptions : string[]) {
         //--env-file ./../global.env --env-file .env
-        let options = [ "compose", command, ...extraOptions ];
+        let composeOptions = [ command, ...extraOptions ];
         if (fs.existsSync(path.join(this.server.stacksDir, "global.env"))) {
             if (fs.existsSync(path.join(this.path, ".env"))) {
-                options.splice(1, 0, "--env-file", "./.env");
+                composeOptions.unshift("--env-file", "./.env");
             }
-            options.splice(1, 0, "--env-file", "../global.env");
+            composeOptions.unshift("--env-file", "../global.env");
         }
+        const options = this.getDockerOptions("compose", ...composeOptions);
         console.log(options);
         return options;
     }
@@ -636,7 +668,7 @@ export class Stack {
             this.server,
             terminalName,
             "docker",
-            [ "logs", "--follow", "--tail", "200", String(container.id) ],
+            this.getDockerOptions("logs", "--follow", "--tail", "200", String(container.id)),
             this.path
         );
         terminal.enableKeepAlive = true;
@@ -675,7 +707,7 @@ export class Stack {
                 this.server,
                 terminalName,
                 "docker",
-                [ "exec", "-it", "-e", "TERM=xterm-256color", String(container.id), shell ],
+                this.getDockerOptions("exec", "-it", "-e", "TERM=xterm-256color", String(container.id), shell),
                 this.path
             );
             terminal.rows = TERMINAL_ROWS;
@@ -710,7 +742,7 @@ export class Stack {
      */
     async runContainerAction(containerName: string, action: "start" | "stop" | "restart") {
         const container = await this.getContainer(containerName);
-        const result = await childProcessAsync.spawn("docker", [ action, String(container.id) ], {
+        const result = await childProcessAsync.spawn("docker", this.getDockerOptions(action, String(container.id)), {
             cwd: this.path,
             encoding: "utf-8",
         });
@@ -721,7 +753,7 @@ export class Stack {
 
     async startService(socket: DockgeSocket, serviceName: string) {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "up", "-d", serviceName ], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("up", "-d", serviceName), this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to start service ${serviceName}, please check logs for more information.`);
         }
@@ -731,7 +763,7 @@ export class Stack {
 
     async stopService(socket: DockgeSocket, serviceName: string): Promise<number> {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "stop", serviceName ], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("stop", serviceName), this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to stop service ${serviceName}, please check logs for more information.`);
         }
@@ -741,7 +773,7 @@ export class Stack {
 
     async restartService(socket: DockgeSocket, serviceName: string): Promise<number> {
         const terminalName = getComposeTerminalName(socket.endpoint, this.name);
-        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", [ "compose", "restart", serviceName ], this.path);
+        const exitCode = await Terminal.exec(this.server, socket, terminalName, "docker", this.getComposeOptions("restart", serviceName), this.path);
         if (exitCode !== 0) {
             throw new Error(`Failed to restart service ${serviceName}, please check logs for more information.`);
         }
