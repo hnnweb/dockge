@@ -80,6 +80,12 @@
                 </a>
             </div>
 
+            <!-- Docker Arguments (in edit mode they are in the "Extra" section) -->
+            <div v-if="!isEditMode && dockerArgs.length > 0" class="mb-3">
+                <span class="me-2">{{ $t("dockerArguments") }}:</span>
+                <code v-for="(arg, index) in dockerArgs" :key="index" class="badge bg-secondary text-wrap text-break me-2">{{ arg }}</code>
+            </div>
+
             <!-- Progress Terminal -->
             <transition name="slide-fade" appear>
                 <Terminal
@@ -185,6 +191,7 @@
                     <h4 v-show="!$root.isCompact || compactTab === 'compose'" class="mb-3">{{ stack.composeFileName }}</h4>
 
                     <!-- YAML editor -->
+                    <!-- The form inputs rewrite the YAML on every keystroke, scroll-into-view would make the page jump to the editor each time -->
                     <div v-show="!$root.isCompact || compactTab === 'compose'" class="shadow-box mb-3 editor-box" :class="{'edit-mode' : isEditMode}">
                         <code-mirror
                             ref="editor"
@@ -196,6 +203,7 @@
                             tab="true"
                             :disabled="!isEditMode"
                             :hasFocus="editorFocus"
+                            :scroll-into-view="false"
                             @change="yamlCodeChange"
                         />
                     </div>
@@ -388,6 +396,22 @@ export default {
                 });
             }
             return urls;
+        },
+
+        /**
+         * Docker arguments as written in the compose file.
+         * Read from jsonConfig, because the backend does not substitute .env variables in them.
+         * @return {string[]}
+         */
+        dockerArgs() {
+            const list = this.jsonConfig["x-dockge"]?.dockerArgs;
+            if (!Array.isArray(list)) {
+                return [];
+            }
+            return list
+                .filter((item) => typeof item === "string" || typeof item === "number")
+                .map((item) => String(item).trim())
+                .filter((item) => item !== "");
         },
 
         isAdd() {
